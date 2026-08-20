@@ -2,7 +2,8 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : Main program body
+  * @brief          : Main program body - BOARD B
+  *                    Nh?n CAN (ID 0x466 t? Board A) -> copy d? li?u -> g?i ra UART1
   ******************************************************************************
   * @attention
   *
@@ -18,7 +19,8 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-
+#include "i2c-lcd.h"
+#include "stdio.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
@@ -42,6 +44,8 @@
 /* Private variables ---------------------------------------------------------*/
 CAN_HandleTypeDef hcan;
 
+I2C_HandleTypeDef hi2c1;
+
 TIM_HandleTypeDef htim2;
 
 UART_HandleTypeDef huart1;
@@ -54,25 +58,29 @@ UART_HandleTypeDef huart1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_CAN_Init(void);
-static void MX_TIM2_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_TIM2_Init(void);
+static void MX_I2C1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-CAN_RxHeaderTypeDef RxHeader;
 CAN_TxHeaderTypeDef TxHeader;
+CAN_RxHeaderTypeDef RxHeader;
 
 uint8_t TxData[8];
 uint8_t RxData[8];
+
+uint32_t TxMailBox;
 
 volatile int datacheck = 0;
 
 void HAL_CAN_RxFifo1MsgPendingCallback(CAN_HandleTypeDef *hcan){
 	HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO1, &RxHeader, RxData);
-	datacheck = 1;}
+	datacheck = 1;
+}
 /* USER CODE END 0 */
 
 /**
@@ -105,23 +113,54 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_CAN_Init();
-  MX_TIM2_Init();
   MX_USART1_UART_Init();
+  MX_TIM2_Init();
+  MX_I2C1_Init();
+	lcd_init();
   /* USER CODE BEGIN 2 */
-  HAL_CAN_Start(&hcan);
+	HAL_CAN_Start(&hcan);
 
-  	HAL_CAN_ActivateNotification(&hcan, CAN_IT_RX_FIFO1_MSG_PENDING);
+	HAL_CAN_ActivateNotification(&hcan, CAN_IT_RX_FIFO1_MSG_PENDING);
 
-  	TxHeader.DLC = 1;
-  	TxHeader.IDE = CAN_ID_STD;
-  	TxHeader.RTR = CAN_RTR_DATA;
-  	TxHeader.StdId = 0x103;
+	uint16_t temp;
+
+	TxHeader.DLC = 1;
+	TxHeader.IDE = CAN_ID_STD;
+	TxHeader.RTR = CAN_RTR_DATA;
+	TxHeader.StdId = 0x103;
+
+	lcd_goto_XY(1,0);
+	lcd_send_string("RX: --        ");
+	lcd_goto_XY(2,0);
+	lcd_send_string("Temp: --.- C   ");
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+		TxData[0]=1;
+		HAL_CAN_AddTxMessage(&hcan, &TxHeader, TxData, &TxMailBox);
+		HAL_Delay(2500);
+		if(datacheck == 1){
+			HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);   // báo hiệu đã nhận CAN
+			TxData[0] = RxData[0];                    // FIX: copy dữ liệu CAN vừa nhận sang TxData trước khi gửi
+			HAL_UART_Transmit(&huart1, &TxData[0], 1, 10);
+			char rxLine[17];
+			snprintf(rxLine, sizeof(rxLine), "RX: %c (0x%02X)", RxData[0], RxData[0]);
+			lcd_goto_XY(1,0);
+			lcd_send_string(rxLine);
+
+			temp = ((uint16_t)RxData[1] << 8) | RxData[2];
+			char tempLine[17];
+			snprintf(tempLine, sizeof(tempLine), "Temp: %u.%u C ", temp / 10, temp % 10);
+			lcd_goto_XY(2,0);
+			lcd_send_string(tempLine);
+
+			datacheck = 0;
+		}
+
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -184,11 +223,11 @@ static void MX_CAN_Init(void)
 
   /* USER CODE END CAN_Init 1 */
   hcan.Instance = CAN1;
-  hcan.Init.Prescaler = 9;
+  hcan.Init.Prescaler = 18;
   hcan.Init.Mode = CAN_MODE_NORMAL;
   hcan.Init.SyncJumpWidth = CAN_SJW_1TQ;
-  hcan.Init.TimeSeg1 = CAN_BS1_13TQ;
-  hcan.Init.TimeSeg2 = CAN_BS2_2TQ;
+  hcan.Init.TimeSeg1 = CAN_BS1_2TQ;
+  hcan.Init.TimeSeg2 = CAN_BS2_1TQ;
   hcan.Init.TimeTriggeredMode = DISABLE;
   hcan.Init.AutoBusOff = DISABLE;
   hcan.Init.AutoWakeUp = DISABLE;
@@ -203,18 +242,52 @@ static void MX_CAN_Init(void)
 	CAN_FilterTypeDef sFilterConfig;
 
 	sFilterConfig.FilterActivation     = CAN_FILTER_ENABLE;
-	sFilterConfig.FilterBank           = 13;                 /* Board B dùng bank 13, tách kh?i Board A (bank 0) */
+	sFilterConfig.FilterBank           = 13;                 /* Board B d�ng bank 13, t�ch kh?i Board A (bank 0) */
 	sFilterConfig.FilterFIFOAssignment = CAN_FILTER_FIFO1;
 	sFilterConfig.FilterMode           = CAN_FILTERMODE_IDMASK;
 	sFilterConfig.FilterScale          = CAN_FILTERSCALE_32BIT;
 	sFilterConfig.FilterIdHigh         = (0x466 << 5);       /* ch?p nh?n khung t? Board A, ID 0x466 */
 	sFilterConfig.FilterIdLow          = 0x0000;
-	sFilterConfig.FilterMaskIdHigh     = (0x7FF << 5);       /* exact match toàn b? 11 bit StdId */
+	sFilterConfig.FilterMaskIdHigh     = (0x7FF << 5);       /* exact match to�n b? 11 bit StdId */
 	sFilterConfig.FilterMaskIdLow      = 0x0000;
 	sFilterConfig.SlaveStartFilterBank = 14;
 
-	HAL_CAN_ConfigFilter(&hcan, &sFilterConfig);    /* FIX: dòng này dã b? thi?u trong b?n g?c -> filter không có tác d?ng */
+	HAL_CAN_ConfigFilter(&hcan, &sFilterConfig);    /* FIX: d�ng n�y d� b? thi?u trong b?n g?c -> filter kh�ng c� t�c d?ng */
   /* USER CODE END CAN_Init 2 */
+
+}
+
+/**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.ClockSpeed = 100000;
+  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
 
 }
 
@@ -237,9 +310,9 @@ static void MX_TIM2_Init(void)
 
   /* USER CODE END TIM2_Init 1 */
   htim2.Instance = TIM2;
-  htim2.Init.Prescaler = 0;
+  htim2.Init.Prescaler = 7199;
   htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim2.Init.Period = 65535;
+  htim2.Init.Period = 4999;
   htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
   if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
@@ -312,9 +385,13 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : PC13 */
   GPIO_InitStruct.Pin = GPIO_PIN_13;
@@ -322,6 +399,25 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PA1 */
+  GPIO_InitStruct.Pin = GPIO_PIN_1;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PA2 */
+  GPIO_InitStruct.Pin = GPIO_PIN_2;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PA3 */
+  GPIO_InitStruct.Pin = GPIO_PIN_3;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
